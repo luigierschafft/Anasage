@@ -80,4 +80,11 @@ Each entry: `[YYYY-MM-DD HH:MM] ACTION: details`
 - "Tour beenden"-Bestätigung mit grünem Checkmark
 - Warte-State auf Listener-Seite: schöne Icon + Text Darstellung
 
+---
+
+## 2026-07-09 21:15 – SESSION ENDE
+
+- [21:15] CREATE: TODO.md — priorisierte Todo-Liste für morgen
+- Session committed, alles sauber. Morgen: erst ffmpeg prüfen, dann lokaler Test.
+
 <!-- New entries appended below -->
