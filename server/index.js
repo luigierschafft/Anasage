@@ -1,0 +1,211 @@
+const express = require('express');
+const http = require('http');
+const WebSocket = require('ws');
+const cors = require('cors');
+const path = require('path');
+const fs = require('fs');
+const { spawn } = require('child_process');
+const { createSession, getSession, updateSession, deleteSession } = require('./sessions');
+
+const app = express();
+const PORT = process.env.PORT || 3000;
+const HLS_DIR = path.join(__dirname, 'hls');
+
+app.use(cors());
+app.use(express.json());
+
+// Serve HLS segments
+app.use('/hls', express.static(HLS_DIR, {
+  setHeaders: (res, filePath) => {
+    if (filePath.endsWith('.m3u8')) {
+      res.setHeader('Content-Type', 'application/vnd.apple.mpegurl');
+      res.setHeader('Cache-Control', 'no-cache, no-store');
+    } else if (filePath.endsWith('.ts')) {
+      res.setHeader('Content-Type', 'video/mp2t');
+      res.setHeader('Cache-Control', 'no-cache, no-store');
+    }
+  }
+}));
+
+// REST: Create tour session
+app.post('/api/tours', (req, res) => {
+  const session = createSession();
+  res.json({ tourId: session.tourId });
+});
+
+// REST: Get tour status
+app.get('/api/tours/:tourId', (req, res) => {
+  const session = getSession(req.params.tourId);
+  if (!session) return res.status(404).json({ error: 'Tour not found' });
+  res.json({
+    tourId: session.tourId,
+    active: session.active,
+    listenerCount: session.listenerCount,
+  });
+});
+
+// REST: End tour
+app.delete('/api/tours/:tourId', (req, res) => {
+  const session = getSession(req.params.tourId);
+  if (!session) return res.status(404).json({ error: 'Tour not found' });
+  cleanupSession(req.params.tourId);
+  res.json({ ok: true });
+});
+
+const server = http.createServer(app);
+const wss = new WebSocket.Server({ server });
+
+// Track guide connections: tourId → ws
+const guideConnections = new Map();
+// Track listener connections: tourId → Set<ws>
+const listenerConnections = new Map();
+
+wss.on('connection', (ws, req) => {
+  let role = null;
+  let tourId = null;
+
+  ws.on('message', (data, isBinary) => {
+    if (!isBinary) {
+      // JSON control message
+      try {
+        const msg = JSON.parse(data.toString());
+        if (msg.type === 'guide-connect') {
+          role = 'guide';
+          tourId = msg.tourId;
+          const session = getSession(tourId);
+          if (!session) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Tour not found' }));
+            ws.close();
+            return;
+          }
+          guideConnections.set(tourId, ws);
+          startHLSPipeline(tourId);
+          updateSession(tourId, { active: true });
+          ws.send(JSON.stringify({ type: 'guide-ready' }));
+          broadcastToListeners(tourId, JSON.stringify({ type: 'tour-live' }));
+          console.log(`[GUIDE] Connected: ${tourId}`);
+        } else if (msg.type === 'listener-connect') {
+          role = 'listener';
+          tourId = msg.tourId;
+          const session = getSession(tourId);
+          if (!session) {
+            ws.send(JSON.stringify({ type: 'error', message: 'Tour not found' }));
+            ws.close();
+            return;
+          }
+          if (!listenerConnections.has(tourId)) {
+            listenerConnections.set(tourId, new Set());
+          }
+          listenerConnections.get(tourId).add(ws);
+          const count = listenerConnections.get(tourId).size;
+          updateSession(tourId, { listenerCount: count });
+          ws.send(JSON.stringify({ type: 'listener-ready', active: session.active }));
+          console.log(`[LISTENER] Connected: ${tourId} (${count} total)`);
+        }
+      } catch (e) {
+        console.error('WS JSON parse error:', e.message);
+      }
+      return;
+    }
+
+    // Binary audio chunk from guide
+    if (role === 'guide' && tourId) {
+      const session = getSession(tourId);
+      if (session?.ffmpegProcess?.stdin?.writable) {
+        session.ffmpegProcess.stdin.write(data);
+      }
+    }
+  });
+
+  ws.on('close', () => {
+    if (role === 'guide' && tourId) {
+      guideConnections.delete(tourId);
+      broadcastToListeners(tourId, JSON.stringify({ type: 'tour-ended' }));
+      cleanupSession(tourId);
+      console.log(`[GUIDE] Disconnected: ${tourId}`);
+    } else if (role === 'listener' && tourId) {
+      const set = listenerConnections.get(tourId);
+      if (set) {
+        set.delete(ws);
+        updateSession(tourId, { listenerCount: set.size });
+      }
+      console.log(`[LISTENER] Disconnected: ${tourId}`);
+    }
+  });
+});
+
+function startHLSPipeline(tourId) {
+  const outDir = path.join(HLS_DIR, tourId);
+  fs.mkdirSync(outDir, { recursive: true });
+
+  const playlistPath = path.join(outDir, 'stream.m3u8');
+
+  // Write empty initial playlist so listeners don't 404
+  fs.writeFileSync(playlistPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+
+  const ffmpeg = spawn('ffmpeg', [
+    '-f', 'webm',           // input format: webm from MediaRecorder
+    '-i', 'pipe:0',         // stdin
+    '-c:a', 'aac',          // encode to AAC for HLS compatibility
+    '-b:a', '48k',          // 48kbps — good for speech
+    '-ar', '44100',         // sample rate
+    '-ac', '1',             // mono (speech)
+    '-f', 'hls',
+    '-hls_time', '2',       // 2s segments
+    '-hls_list_size', '10', // keep 10 segments in playlist
+    '-hls_flags', 'delete_segments+append_list',
+    '-hls_segment_filename', path.join(outDir, 'seg%03d.ts'),
+    playlistPath,
+  ], { stdio: ['pipe', 'pipe', 'pipe'] });
+
+  ffmpeg.stderr.on('data', (d) => {
+    // suppress verbose ffmpeg output unless error
+    const line = d.toString();
+    if (line.includes('Error') || line.includes('error')) {
+      console.error(`[FFMPEG ${tourId}]`, line.trim());
+    }
+  });
+
+  ffmpeg.on('close', (code) => {
+    console.log(`[FFMPEG ${tourId}] exited code=${code}`);
+  });
+
+  const session = getSession(tourId);
+  if (session) {
+    updateSession(tourId, { ffmpegProcess: ffmpeg });
+  } else {
+    ffmpeg.kill('SIGTERM');
+  }
+}
+
+function cleanupSession(tourId) {
+  const session = getSession(tourId);
+  if (session?.ffmpegProcess) {
+    try { session.ffmpegProcess.stdin.end(); } catch {}
+    try { session.ffmpegProcess.kill('SIGTERM'); } catch {}
+  }
+  updateSession(tourId, { active: false, ffmpegProcess: null });
+
+  // Clean up HLS files after short delay
+  setTimeout(() => {
+    const outDir = path.join(HLS_DIR, tourId);
+    fs.rm(outDir, { recursive: true, force: true }, () => {});
+  }, 30000); // keep 30s so listeners can finish
+}
+
+function broadcastToListeners(tourId, message) {
+  const set = listenerConnections.get(tourId);
+  if (!set) return;
+  for (const ws of set) {
+    if (ws.readyState === WebSocket.OPEN) {
+      ws.send(message);
+    }
+  }
+}
+
+// Ensure HLS dir exists
+fs.mkdirSync(HLS_DIR, { recursive: true });
+
+server.listen(PORT, () => {
+  console.log(`Anasage server running on port ${PORT}`);
+});
