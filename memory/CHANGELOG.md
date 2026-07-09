@@ -34,4 +34,27 @@ Each entry: `[YYYY-MM-DD HH:MM] ACTION: details`
 - Test locally
 
 ---
+---
+
+## 2026-07-09 20:15 – FULL SCAFFOLD BUILT & TESTED
+
+### Files created
+- `server/index.js` — Express + WS + ffmpeg HLS pipeline
+- `server/sessions.js` — In-memory tour session management
+- `client/src/App.jsx` — React Router setup (/, /guide/:id, /listen/:id)
+- `client/src/pages/HomePage.jsx` — Landing: start tour / join by code
+- `client/src/pages/GuidePage.jsx` — Guide: mic → WS → server, QR code, level meter
+- `client/src/pages/ListenerPage.jsx` — Listener: hls.js player, iOS tips
+- `Dockerfile` — Alpine + ffmpeg + build + serve
+- `railway.json` — Railway deployment config
+- `.gitignore`
+
+### Verified
+- `npm run build` in client: success (56 modules, 0 errors)
+- `node server/index.js`: starts clean on port 3000
+
+### Pending
+- ffmpeg not installed locally → need `sudo apt install ffmpeg` for full test
+- End-to-end test: Guide page mic → server → HLS → Listener
+
 <!-- New entries appended below -->

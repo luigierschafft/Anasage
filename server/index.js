@@ -14,6 +14,12 @@ const HLS_DIR = path.join(__dirname, 'hls');
 app.use(cors());
 app.use(express.json());
 
+// Serve built React client in production
+const PUBLIC_DIR = path.join(__dirname, 'public');
+if (fs.existsSync(PUBLIC_DIR)) {
+  app.use(express.static(PUBLIC_DIR));
+}
+
 // Serve HLS segments
 app.use('/hls', express.static(HLS_DIR, {
   setHeaders: (res, filePath) => {
@@ -26,6 +32,9 @@ app.use('/hls', express.static(HLS_DIR, {
     }
   }
 }));
+
+// Health check
+app.get('/api/health', (req, res) => res.json({ ok: true }));
 
 // REST: Create tour session
 app.post('/api/tours', (req, res) => {
@@ -205,6 +214,13 @@ function broadcastToListeners(tourId, message) {
 
 // Ensure HLS dir exists
 fs.mkdirSync(HLS_DIR, { recursive: true });
+
+// Catch-all: serve React app for client-side routes in production
+if (fs.existsSync(PUBLIC_DIR)) {
+  app.get('*', (req, res) => {
+    res.sendFile(path.join(PUBLIC_DIR, 'index.html'));
+  });
+}
 
 server.listen(PORT, () => {
   console.log(`Anasage server running on port ${PORT}`);
