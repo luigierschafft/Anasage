@@ -1,21 +1,29 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import Hls from 'hls.js'
 
 const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
+
+// Stable bar heights computed once — not on every render
+const BAR_HEIGHTS = Array.from({ length: 22 }, (_, i) => {
+  const center = Math.abs(i - 11) / 11
+  return 15 + (1 - center * center) * 70 + Math.sin(i * 1.7) * 15
+})
+const BAR_DELAYS = Array.from({ length: 22 }, (_, i) => (i * 0.08) % 0.9)
 
 export default function ListenerPage() {
   const { tourId } = useParams()
   const navigate = useNavigate()
 
   const [status, setStatus] = useState('connecting') // connecting | waiting | live | ended | error
-  const [playing, setPlaying] = useState(false)
-  const [userInteracted, setUserInteracted] = useState(false)
+  // audioState: idle | loading | playing
+  const [audioState, setAudioState] = useState('idle')
 
   const audioRef = useRef(null)
   const hlsRef = useRef(null)
   const wsRef = useRef(null)
   const reconnectTimer = useRef(null)
+  const userInteractedRef = useRef(false) // ref — no stale closure
 
   const hlsUrl = `/hls/${tourId}/stream.m3u8`
 
@@ -27,18 +35,20 @@ export default function ListenerPage() {
       if (hlsRef.current) hlsRef.current.destroy()
       const hls = new Hls({
         liveSyncDurationCount: 2,
-        liveMaxLatencyDurationCount: 4,
+        liveMaxLatencyDurationCount: 5,
         lowLatencyMode: true,
         enableWorker: true,
       })
       hls.loadSource(hlsUrl)
       hls.attachMedia(audio)
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        if (userInteracted) audio.play().catch(() => {})
+        // Use ref — always current, no stale closure
+        if (userInteractedRef.current) {
+          audio.play().catch(() => {})
+        }
       })
-      hls.on(Hls.Events.ERROR, (event, data) => {
+      hls.on(Hls.Events.ERROR, (_, data) => {
         if (data.fatal) {
-          // retry after 3s
           reconnectTimer.current = setTimeout(setupHls, 3000)
         }
       })
@@ -46,7 +56,7 @@ export default function ListenerPage() {
     } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
       // Safari native HLS
       audio.src = hlsUrl
-      if (userInteracted) audio.play().catch(() => {})
+      if (userInteractedRef.current) audio.play().catch(() => {})
     }
   }
 
@@ -80,7 +90,7 @@ export default function ListenerPage() {
 
     ws.onerror = () => setStatus('error')
     ws.onclose = () => {
-      // WS closed, but HLS may still work — don't reset status
+      // WS closed — HLS may still work fine, don't reset audio status
     }
 
     return () => {
@@ -90,7 +100,7 @@ export default function ListenerPage() {
     }
   }, [tourId])
 
-  // Media Session API — tells iOS this is an audio session → survives background
+  // Media Session API — iOS background audio
   useEffect(() => {
     if ('mediaSession' in navigator) {
       navigator.mediaSession.metadata = new MediaMetadata({
@@ -101,11 +111,12 @@ export default function ListenerPage() {
   }, [])
 
   function handlePlay() {
-    setUserInteracted(true)
+    userInteractedRef.current = true
+    setAudioState('loading')
     const audio = audioRef.current
     if (!audio) return
 
-    if (!audio.src && !hlsRef.current) {
+    if (!hlsRef.current && !audio.src) {
       setupHls()
     } else {
       audio.play().catch(() => {})
@@ -129,7 +140,8 @@ export default function ListenerPage() {
 
       {/* Player Card */}
       <div className="w-full max-w-md bg-[#13131a] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
-        {/* Status */}
+
+        {/* Status indicator */}
         <div className="flex items-center gap-3">
           {status === 'live' && (
             <>
@@ -166,29 +178,32 @@ export default function ListenerPage() {
           )}
         </div>
 
-        {/* Visual: Waveform placeholder while live */}
-        {status === 'live' && (
-          <div className="flex items-end justify-center gap-1 h-16">
-            {[...Array(20)].map((_, i) => (
+        {/* Waveform — animated CSS bars, stable heights */}
+        {status === 'live' && audioState === 'playing' && (
+          <div className="flex items-center justify-center gap-[3px] h-16 py-2">
+            {BAR_HEIGHTS.map((h, i) => (
               <div
                 key={i}
-                className="w-2 rounded-full bg-emerald-500 opacity-80"
+                className="w-[5px] rounded-full bg-emerald-500"
                 style={{
-                  height: `${20 + Math.random() * 60}%`,
-                  animation: `pulse ${0.5 + Math.random() * 0.8}s ease-in-out infinite alternate`,
+                  height: `${h}%`,
+                  opacity: 0.7 + (h / 100) * 0.3,
+                  animationName: 'waveBar',
+                  animationDuration: `${0.6 + BAR_DELAYS[i] * 0.8}s`,
+                  animationDelay: `${BAR_DELAYS[i]}s`,
+                  animationTimingFunction: 'ease-in-out',
+                  animationIterationCount: 'infinite',
+                  animationDirection: 'alternate',
                 }}
               />
             ))}
           </div>
         )}
 
-        {/* Play Button (iOS requires user gesture) */}
-        {status === 'live' && !playing && (
+        {/* Play button */}
+        {status === 'live' && audioState === 'idle' && (
           <button
-            onClick={() => {
-              handlePlay()
-              setPlaying(true)
-            }}
+            onClick={handlePlay}
             className="w-full py-4 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold rounded-xl transition-all duration-200 active:scale-[0.98] shadow-lg shadow-emerald-900/30 flex items-center justify-center gap-2"
           >
             <svg className="w-5 h-5" fill="currentColor" viewBox="0 0 24 24">
@@ -198,28 +213,35 @@ export default function ListenerPage() {
           </button>
         )}
 
-        {playing && status === 'live' && (
-          <div className="text-center text-emerald-400 text-sm flex items-center justify-center gap-2">
-            <svg className="w-4 h-4 animate-spin" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-            </svg>
-            Verbinde mit Audio-Stream...
+        {/* Loading spinner — between tap and audio start */}
+        {status === 'live' && audioState === 'loading' && (
+          <div className="flex flex-col items-center gap-3 py-2">
+            <div className="w-8 h-8 border-2 border-emerald-500 border-t-transparent rounded-full animate-spin" />
+            <span className="text-slate-400 text-sm">Verbinde mit Stream...</span>
           </div>
         )}
 
         {status === 'waiting' && (
-          <p className="text-slate-400 text-sm text-center">
-            Sobald der Guide startet, läuft das Audio automatisch.
-          </p>
+          <div className="flex flex-col items-center gap-3 py-4 text-center">
+            <div className="w-12 h-12 rounded-full bg-amber-900/30 flex items-center justify-center">
+              <svg className="w-6 h-6 text-amber-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4l3 3m6-3a9 9 0 11-18 0 9 9 0 0118 0z" />
+              </svg>
+            </div>
+            <p className="text-slate-400 text-sm">Sobald der Guide startet,<br />läuft das Audio automatisch.</p>
+          </div>
         )}
 
         {status === 'ended' && (
-          <button
-            onClick={() => navigate('/')}
-            className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-xl transition-colors"
-          >
-            Zurück zur Startseite
-          </button>
+          <div className="text-center space-y-4">
+            <p className="text-slate-400 text-sm">Die Tour wurde beendet.</p>
+            <button
+              onClick={() => navigate('/')}
+              className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-xl transition-colors"
+            >
+              Zurück zur Startseite
+            </button>
+          </div>
         )}
 
         {status === 'error' && (
@@ -227,17 +249,17 @@ export default function ListenerPage() {
             onClick={() => location.reload()}
             className="w-full py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-xl transition-colors"
           >
-            Seite neu laden
+            Neu verbinden
           </button>
         )}
 
         {/* Hidden audio element */}
         <audio
           ref={audioRef}
-          onPlay={() => setPlaying(true)}
-          onPause={() => setPlaying(false)}
+          onPlay={() => setAudioState('playing')}
+          onPause={() => setAudioState('idle')}
+          onWaiting={() => setAudioState('loading')}
           onError={() => {
-            // HLS error handled by hls.js — native fallback error
             reconnectTimer.current = setTimeout(() => {
               if (audioRef.current) audioRef.current.load()
             }, 3000)
@@ -245,10 +267,10 @@ export default function ListenerPage() {
         />
       </div>
 
-      {/* iOS Add to Home Screen tip */}
+      {/* iOS tip */}
       <div className="w-full max-w-md mt-4 bg-blue-950/30 border border-blue-900/40 rounded-xl p-4">
         <p className="text-blue-300/80 text-xs leading-relaxed">
-          <span className="font-semibold">Tipp für iPhone:</span> Tippe unten auf Teilen → "Zum Home-Bildschirm" – dann läuft das Audio auch mit gesperrtem Bildschirm weiter.
+          <span className="font-semibold">Tipp für iPhone:</span> Teilen → "Zum Home-Bildschirm" – dann läuft Audio auch mit gesperrtem Bildschirm.
         </p>
       </div>
     </div>

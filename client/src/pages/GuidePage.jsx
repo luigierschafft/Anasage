@@ -10,16 +10,23 @@ export default function GuidePage() {
 
   const [status, setStatus] = useState('connecting') // connecting | ready | live | ended | error
   const [level, setLevel] = useState(0)
+  const [listenerCount, setListenerCount] = useState(0)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [copyMsg, setCopyMsg] = useState('')
 
   const wsRef = useRef(null)
+  const statusRef = useRef('connecting') // stale-closure-safe status
   const mediaRecorderRef = useRef(null)
   const streamRef = useRef(null)
   const analyserRef = useRef(null)
   const animFrameRef = useRef(null)
 
   const listenUrl = `${location.origin}/listen/${tourId}`
+
+  function setStatusSafe(s) {
+    statusRef.current = s
+    setStatus(s)
+  }
 
   // Generate QR code
   useEffect(() => {
@@ -33,7 +40,6 @@ export default function GuidePage() {
   useEffect(() => {
     const ws = new WebSocket(WS_URL)
     wsRef.current = ws
-
     ws.binaryType = 'arraybuffer'
 
     ws.onopen = () => {
@@ -43,19 +49,19 @@ export default function GuidePage() {
     ws.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data)
-        if (msg.type === 'guide-ready') setStatus('ready')
-        if (msg.type === 'error') { setStatus('error'); }
+        if (msg.type === 'guide-ready') setStatusSafe('ready')
+        if (msg.type === 'listener-count') setListenerCount(msg.count)
+        if (msg.type === 'error') setStatusSafe('error')
       } catch {}
     }
 
-    ws.onerror = () => setStatus('error')
+    ws.onerror = () => setStatusSafe('error')
     ws.onclose = () => {
-      if (status !== 'ended') setStatus('error')
+      // Use ref — closure over state would be stale
+      if (statusRef.current !== 'ended') setStatusSafe('error')
     }
 
-    return () => {
-      ws.close()
-    }
+    return () => { ws.close() }
   }, [tourId])
 
   // Level meter animation
@@ -80,7 +86,6 @@ export default function GuidePage() {
       })
       streamRef.current = stream
 
-      // Level meter
       const ctx = new AudioContext()
       const src = ctx.createMediaStreamSource(stream)
       const analyser = ctx.createAnalyser()
@@ -101,11 +106,10 @@ export default function GuidePage() {
         }
       }
 
-      recorder.start(2000) // chunk every 2s
+      recorder.start(2000)
       mediaRecorderRef.current = recorder
-      setStatus('live')
+      setStatusSafe('live')
 
-      // Media Session API — keeps iOS audio alive in background
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({
           title: 'Anasage – Live Tour',
@@ -115,7 +119,7 @@ export default function GuidePage() {
       }
     } catch (err) {
       console.error('Mic error:', err)
-      setStatus('error')
+      setStatusSafe('error')
     }
   }
 
@@ -124,8 +128,7 @@ export default function GuidePage() {
     mediaRecorderRef.current?.stop()
     streamRef.current?.getTracks().forEach(t => t.stop())
     wsRef.current?.close()
-    setStatus('ended')
-    // Clean up on server
+    setStatusSafe('ended')
     fetch(`/api/tours/${tourId}`, { method: 'DELETE' }).catch(() => {})
   }
 
@@ -140,8 +143,8 @@ export default function GuidePage() {
     return (
       <div className="min-h-screen bg-[#0a0a0f] flex flex-col items-center justify-center px-4">
         <div className="text-center">
-          <div className="w-16 h-16 rounded-full bg-slate-700/50 flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-slate-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <div className="w-16 h-16 rounded-full bg-emerald-900/40 flex items-center justify-center mx-auto mb-4">
+            <svg className="w-8 h-8 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           </div>
@@ -171,35 +174,48 @@ export default function GuidePage() {
       </div>
 
       {/* Main Card */}
-      <div className="w-full max-w-md bg-[#13131a] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-6">
-        {/* Status */}
-        <div className="flex items-center gap-3">
+      <div className="w-full max-w-md bg-[#13131a] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
+
+        {/* Status + Listener Count */}
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-3">
+            {status === 'live' && (
+              <>
+                <span className="relative flex w-3 h-3">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
+                  <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
+                </span>
+                <span className="text-red-400 font-semibold">LIVE</span>
+              </>
+            )}
+            {status === 'ready' && (
+              <>
+                <span className="w-3 h-3 rounded-full bg-slate-500"></span>
+                <span className="text-slate-400">Bereit</span>
+              </>
+            )}
+            {status === 'connecting' && (
+              <>
+                <span className="w-3 h-3 rounded-full bg-yellow-500 animate-pulse"></span>
+                <span className="text-yellow-400">Verbinde...</span>
+              </>
+            )}
+            {status === 'error' && (
+              <>
+                <span className="w-3 h-3 rounded-full bg-red-500"></span>
+                <span className="text-red-400">Fehler – Seite neu laden</span>
+              </>
+            )}
+          </div>
+
+          {/* Listener count — only when live */}
           {status === 'live' && (
-            <>
-              <span className="relative flex w-3 h-3">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
-              </span>
-              <span className="text-red-400 font-semibold">LIVE – Mikrofon aktiv</span>
-            </>
-          )}
-          {status === 'ready' && (
-            <>
-              <span className="w-3 h-3 rounded-full bg-slate-500"></span>
-              <span className="text-slate-400">Bereit</span>
-            </>
-          )}
-          {status === 'connecting' && (
-            <>
-              <span className="w-3 h-3 rounded-full bg-yellow-500 animate-pulse"></span>
-              <span className="text-yellow-400">Verbinde...</span>
-            </>
-          )}
-          {status === 'error' && (
-            <>
-              <span className="w-3 h-3 rounded-full bg-red-500"></span>
-              <span className="text-red-400">Fehler – bitte Seite neu laden</span>
-            </>
+            <div className="flex items-center gap-1.5 text-slate-400 text-sm bg-slate-800/60 px-3 py-1 rounded-full">
+              <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
+              </svg>
+              <span>{listenerCount}</span>
+            </div>
           )}
         </div>
 
@@ -208,14 +224,20 @@ export default function GuidePage() {
           <div className="space-y-2">
             <div className="flex items-center justify-between text-xs text-slate-500">
               <span>Mikrofon-Pegel</span>
-              <span>{Math.round(level)}%</span>
+              <span className={level > 80 ? 'text-red-400' : level > 50 ? 'text-amber-400' : 'text-emerald-400'}>
+                {Math.round(level)}%
+              </span>
             </div>
-            <div className="h-2 bg-slate-800 rounded-full overflow-hidden">
+            <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
               <div
                 className="h-full rounded-full transition-all duration-75"
                 style={{
                   width: `${level}%`,
-                  background: level > 80 ? '#ef4444' : level > 50 ? '#f59e0b' : '#10b981'
+                  background: level > 80
+                    ? 'linear-gradient(90deg, #10b981, #f59e0b, #ef4444)'
+                    : level > 50
+                    ? 'linear-gradient(90deg, #10b981, #f59e0b)'
+                    : '#10b981'
                 }}
               />
             </div>
@@ -232,7 +254,11 @@ export default function GuidePage() {
               : 'bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 text-white shadow-purple-900/30 disabled:opacity-40 disabled:cursor-not-allowed'
             }`}
         >
-          {status === 'live' ? 'Tour beenden' : 'Mikrofon starten & senden'}
+          {status === 'live'
+            ? 'Tour beenden'
+            : status === 'connecting'
+            ? 'Verbinde...'
+            : 'Mikrofon starten & senden'}
         </button>
 
         {/* QR + Share */}
@@ -248,9 +274,23 @@ export default function GuidePage() {
               </div>
               <button
                 onClick={copyLink}
-                className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded-lg transition-colors"
+                className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded-lg transition-colors flex items-center justify-center gap-2"
               >
-                {copyMsg || 'Link kopieren'}
+                {copyMsg ? (
+                  <>
+                    <svg className="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
+                    </svg>
+                    {copyMsg}
+                  </>
+                ) : (
+                  <>
+                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                    Link kopieren
+                  </>
+                )}
               </button>
             </div>
           </div>
@@ -260,7 +300,7 @@ export default function GuidePage() {
       {/* iOS Hint */}
       <div className="w-full max-w-md mt-4 bg-amber-950/30 border border-amber-900/40 rounded-xl p-4">
         <p className="text-amber-300/80 text-xs leading-relaxed">
-          <span className="font-semibold">iPhone-Tipp:</span> Für stabile Hintergrundübertragung, wenn du das Handy eingesteckt hast, lass Safari offen im Vordergrund oder nutze ein externes Mikrofon.
+          <span className="font-semibold">iPhone-Tipp:</span> Für stabiles Hintergrund-Senden lass Safari offen oder nutze ein externes Ansteckmikrofon.
         </p>
       </div>
     </div>

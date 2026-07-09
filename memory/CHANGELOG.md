@@ -57,4 +57,27 @@ Each entry: `[YYYY-MM-DD HH:MM] ACTION: details`
 - ffmpeg not installed locally → need `sudo apt install ffmpeg` for full test
 - End-to-end test: Guide page mic → server → HLS → Listener
 
+---
+
+## 2026-07-09 21:00 – BUG FIXES + DESIGN POLISH
+
+### Bugs fixed
+- `GuidePage`: stale closure in `ws.onclose` → jetzt `statusRef` (never stale)
+- `ListenerPage`: stale closure in HLS `MANIFEST_PARSED` callback → jetzt `userInteractedRef`
+- `ListenerPage`: `playing` state war binär (clicked/not) → jetzt `audioState: idle|loading|playing`
+  - Spinner verschwindet wenn Audio wirklich spielt (`onPlay` event)
+  - `onWaiting` event → zurück zu loading während Buffern
+- `ListenerPage`: `Math.random()` in Waveform bei jedem Render → stabile Höhen als Modul-Konstante
+
+### Features added
+- Guide-Seite: Listener-Zähler in Echtzeit (Server broadcastet bei connect/disconnect)
+- Waveform-Animation: echte CSS keyframe `waveBar` statt statische Pulse
+
+### Design improvements
+- Level-Meter: Gradient-Farbe grün→gelb→rot
+- Level-Meter: Prozentzahl färbt sich mit
+- Copy-Button: Checkmark-Icon nach Kopieren
+- "Tour beenden"-Bestätigung mit grünem Checkmark
+- Warte-State auf Listener-Seite: schöne Icon + Text Darstellung
+
 <!-- New entries appended below -->

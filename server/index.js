@@ -109,6 +109,11 @@ wss.on('connection', (ws, req) => {
           const count = listenerConnections.get(tourId).size;
           updateSession(tourId, { listenerCount: count });
           ws.send(JSON.stringify({ type: 'listener-ready', active: session.active }));
+          // Notify guide of new listener count
+          const guideWs = guideConnections.get(tourId);
+          if (guideWs?.readyState === WebSocket.OPEN) {
+            guideWs.send(JSON.stringify({ type: 'listener-count', count }));
+          }
           console.log(`[LISTENER] Connected: ${tourId} (${count} total)`);
         }
       } catch (e) {
@@ -137,6 +142,10 @@ wss.on('connection', (ws, req) => {
       if (set) {
         set.delete(ws);
         updateSession(tourId, { listenerCount: set.size });
+        const guideWs = guideConnections.get(tourId);
+        if (guideWs?.readyState === WebSocket.OPEN) {
+          guideWs.send(JSON.stringify({ type: 'listener-count', count: set.size }));
+        }
       }
       console.log(`[LISTENER] Disconnected: ${tourId}`);
     }

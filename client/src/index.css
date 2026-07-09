@@ -21,3 +21,8 @@ body {
 #root {
   min-height: 100svh;
 }
+
+@keyframes waveBar {
+  from { transform: scaleY(0.3); opacity: 0.5; }
+  to   { transform: scaleY(1);   opacity: 1; }
+}
