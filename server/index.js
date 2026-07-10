@@ -36,6 +36,11 @@ app.use('/hls', express.static(HLS_DIR, {
 // Health check
 app.get('/api/health', (req, res) => res.json({ ok: true }));
 
+// Current active tour (for /tour listener page)
+app.get('/api/current-tour', (req, res) => {
+  res.json({ tourId: currentTourId });
+});
+
 // REST: Create tour session
 app.post('/api/tours', (req, res) => {
   const session = createSession();
@@ -68,6 +73,10 @@ const wss = new WebSocket.Server({ server });
 const guideConnections = new Map();
 // Track listener connections: tourId → Set<ws>
 const listenerConnections = new Map();
+// Listeners with no active tour yet (waiting for guide)
+const waitingListeners = new Set();
+// Currently active tour (single-tour model)
+let currentTourId = null;
 
 wss.on('connection', (ws, req) => {
   let role = null;
@@ -88,14 +97,36 @@ wss.on('connection', (ws, req) => {
             return;
           }
           guideConnections.set(tourId, ws);
+          currentTourId = tourId;
           startHLSPipeline(tourId);
           updateSession(tourId, { active: true });
           ws.send(JSON.stringify({ type: 'guide-ready' }));
-          broadcastToListeners(tourId, JSON.stringify({ type: 'tour-live' }));
+          // Notify already-connected listeners and move them to this tour
+          for (const listenerWs of waitingListeners) {
+            if (listenerWs.readyState === WebSocket.OPEN) {
+              listenerWs.send(JSON.stringify({ type: 'tour-live', tourId }));
+              if (!listenerConnections.has(tourId)) {
+                listenerConnections.set(tourId, new Set());
+              }
+              listenerConnections.get(tourId).add(listenerWs);
+            }
+          }
+          waitingListeners.clear();
+          const count = (listenerConnections.get(tourId) || new Set()).size;
+          if (count > 0) updateSession(tourId, { listenerCount: count });
           console.log(`[GUIDE] Connected: ${tourId}`);
         } else if (msg.type === 'listener-connect') {
           role = 'listener';
-          tourId = msg.tourId;
+          // Support fixed /tour URL — no tourId from client
+          const tid = msg.tourId || currentTourId;
+          if (!tid) {
+            // No active tour — put in waiting pool
+            waitingListeners.add(ws);
+            ws.send(JSON.stringify({ type: 'listener-ready', active: false, tourId: null }));
+            console.log(`[LISTENER] Waiting (no active tour)`);
+            return;
+          }
+          tourId = tid;
           const session = getSession(tourId);
           if (!session) {
             ws.send(JSON.stringify({ type: 'error', message: 'Tour not found' }));
@@ -108,8 +139,7 @@ wss.on('connection', (ws, req) => {
           listenerConnections.get(tourId).add(ws);
           const count = listenerConnections.get(tourId).size;
           updateSession(tourId, { listenerCount: count });
-          ws.send(JSON.stringify({ type: 'listener-ready', active: session.active }));
-          // Notify guide of new listener count
+          ws.send(JSON.stringify({ type: 'listener-ready', active: session.active, tourId }));
           const guideWs = guideConnections.get(tourId);
           if (guideWs?.readyState === WebSocket.OPEN) {
             guideWs.send(JSON.stringify({ type: 'listener-count', count }));
@@ -134,20 +164,31 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     if (role === 'guide' && tourId) {
       guideConnections.delete(tourId);
+      if (currentTourId === tourId) currentTourId = null;
       broadcastToListeners(tourId, JSON.stringify({ type: 'tour-ended' }));
-      cleanupSession(tourId);
-      console.log(`[GUIDE] Disconnected: ${tourId}`);
-    } else if (role === 'listener' && tourId) {
-      const set = listenerConnections.get(tourId);
-      if (set) {
-        set.delete(ws);
-        updateSession(tourId, { listenerCount: set.size });
-        const guideWs = guideConnections.get(tourId);
-        if (guideWs?.readyState === WebSocket.OPEN) {
-          guideWs.send(JSON.stringify({ type: 'listener-count', count: set.size }));
+      // Also notify waiting listeners
+      for (const listenerWs of waitingListeners) {
+        if (listenerWs.readyState === WebSocket.OPEN) {
+          listenerWs.send(JSON.stringify({ type: 'tour-ended' }));
         }
       }
-      console.log(`[LISTENER] Disconnected: ${tourId}`);
+      waitingListeners.clear();
+      cleanupSession(tourId);
+      console.log(`[GUIDE] Disconnected: ${tourId}`);
+    } else if (role === 'listener') {
+      waitingListeners.delete(ws);
+      if (tourId) {
+        const set = listenerConnections.get(tourId);
+        if (set) {
+          set.delete(ws);
+          updateSession(tourId, { listenerCount: set.size });
+          const guideWs = guideConnections.get(tourId);
+          if (guideWs?.readyState === WebSocket.OPEN) {
+            guideWs.send(JSON.stringify({ type: 'listener-count', count: set.size }));
+          }
+        }
+      }
+      console.log(`[LISTENER] Disconnected: ${tourId || 'waiting'}`);
     }
   });
 });

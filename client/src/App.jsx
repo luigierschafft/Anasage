@@ -9,7 +9,7 @@ export default function App() {
       <Routes>
         <Route path="/" element={<HomePage />} />
         <Route path="/guide/:tourId" element={<GuidePage />} />
-        <Route path="/listen/:tourId" element={<ListenerPage />} />
+        <Route path="/tour" element={<ListenerPage />} />
       </Routes>
     </BrowserRouter>
   )

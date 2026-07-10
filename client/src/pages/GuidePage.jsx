@@ -8,44 +8,59 @@ export default function GuidePage() {
   const { tourId } = useParams()
   const navigate = useNavigate()
 
-  const [status, setStatus] = useState('connecting') // connecting | ready | live | ended | error
+  const [status, setStatus] = useState('connecting')
   const [level, setLevel] = useState(0)
   const [listenerCount, setListenerCount] = useState(0)
   const [qrDataUrl, setQrDataUrl] = useState('')
   const [copyMsg, setCopyMsg] = useState('')
+  const [mics, setMics] = useState([])
+  const [selectedMic, setSelectedMic] = useState('')
 
   const wsRef = useRef(null)
-  const statusRef = useRef('connecting') // stale-closure-safe status
+  const statusRef = useRef('connecting')
   const mediaRecorderRef = useRef(null)
   const streamRef = useRef(null)
   const analyserRef = useRef(null)
   const animFrameRef = useRef(null)
 
-  const listenUrl = `${location.origin}/listen/${tourId}`
+  const listenUrl = `${location.origin}/tour`
 
   function setStatusSafe(s) {
     statusRef.current = s
     setStatus(s)
   }
 
-  // Generate QR code
+  // Load available microphones
+  useEffect(() => {
+    async function loadMics() {
+      try {
+        // Brief permission request so browser reveals device labels
+        const tmp = await navigator.mediaDevices.getUserMedia({ audio: true })
+        tmp.getTracks().forEach(t => t.stop())
+      } catch {}
+      const devices = await navigator.mediaDevices.enumerateDevices()
+      const inputs = devices.filter(d => d.kind === 'audioinput')
+      setMics(inputs)
+      if (inputs.length > 0) setSelectedMic(inputs[0].deviceId)
+    }
+    loadMics()
+  }, [])
+
+  // QR code
   useEffect(() => {
     QRCode.toDataURL(listenUrl, {
       width: 200, margin: 1,
-      color: { dark: '#e2e8f0', light: '#13131a' }
+      color: { dark: '#2a1f0e', light: '#f2ece0' }
     }).then(setQrDataUrl)
   }, [listenUrl])
 
-  // Connect WebSocket
+  // WebSocket
   useEffect(() => {
     const ws = new WebSocket(WS_URL)
     wsRef.current = ws
     ws.binaryType = 'arraybuffer'
 
-    ws.onopen = () => {
-      ws.send(JSON.stringify({ type: 'guide-connect', tourId }))
-    }
-
+    ws.onopen = () => ws.send(JSON.stringify({ type: 'guide-connect', tourId }))
     ws.onmessage = (e) => {
       try {
         const msg = JSON.parse(e.data)
@@ -54,17 +69,12 @@ export default function GuidePage() {
         if (msg.type === 'error') setStatusSafe('error')
       } catch {}
     }
-
     ws.onerror = () => setStatusSafe('error')
-    ws.onclose = () => {
-      // Use ref — closure over state would be stale
-      if (statusRef.current !== 'ended') setStatusSafe('error')
-    }
+    ws.onclose = () => { if (statusRef.current !== 'ended') setStatusSafe('error') }
 
-    return () => { ws.close() }
+    return () => ws.close()
   }, [tourId])
 
-  // Level meter animation
   const animateMeter = useCallback(() => {
     if (!analyserRef.current) return
     const data = new Uint8Array(analyserRef.current.fftSize)
@@ -74,47 +84,45 @@ export default function GuidePage() {
       const v = (data[i] - 128) / 128
       sum += v * v
     }
-    const rms = Math.sqrt(sum / data.length)
-    setLevel(Math.min(100, rms * 300))
+    setLevel(Math.min(100, Math.sqrt(sum / data.length) * 300))
     animFrameRef.current = requestAnimationFrame(animateMeter)
   }, [])
 
   async function startRecording() {
     try {
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: { echoCancellation: true, noiseSuppression: true, sampleRate: 44100 }
-      })
+      const constraints = {
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          sampleRate: 44100,
+          ...(selectedMic ? { deviceId: { exact: selectedMic } } : {}),
+        }
+      }
+      const stream = await navigator.mediaDevices.getUserMedia(constraints)
       streamRef.current = stream
 
       const ctx = new AudioContext()
-      const src = ctx.createMediaStreamSource(stream)
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 256
-      src.connect(analyser)
+      ctx.createMediaStreamSource(stream).connect(analyser)
       analyserRef.current = analyser
       animateMeter()
 
       const recorder = new MediaRecorder(stream, {
         mimeType: MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus'
-          : 'audio/webm',
+          ? 'audio/webm;codecs=opus' : 'audio/webm',
       })
-
       recorder.ondataavailable = (e) => {
         if (e.data.size > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
           wsRef.current.send(e.data)
         }
       }
-
       recorder.start(2000)
       mediaRecorderRef.current = recorder
       setStatusSafe('live')
 
       if ('mediaSession' in navigator) {
-        navigator.mediaSession.metadata = new MediaMetadata({
-          title: 'Anasage – Live Tour',
-          artist: 'Guide sendet',
-        })
+        navigator.mediaSession.metadata = new MediaMetadata({ title: 'Anasage – Live Tour', artist: 'Guide streaming' })
         navigator.mediaSession.playbackState = 'playing'
       }
     } catch (err) {
@@ -134,24 +142,33 @@ export default function GuidePage() {
 
   function copyLink() {
     navigator.clipboard.writeText(listenUrl).then(() => {
-      setCopyMsg('Kopiert!')
+      setCopyMsg('Copied!')
       setTimeout(() => setCopyMsg(''), 2000)
     })
   }
 
   if (status === 'ended') {
     return (
-      <div className="min-h-screen bg-[#0a0a0f] flex flex-col items-center justify-center px-4">
-        <div className="text-center">
-          <div className="w-16 h-16 rounded-full bg-emerald-900/40 flex items-center justify-center mx-auto mb-4">
-            <svg className="w-8 h-8 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <div className="min-h-screen flex flex-col items-center justify-center px-6" style={{ background: 'var(--bg)' }}>
+        <div className="text-center max-w-xs w-full">
+          <div
+            className="w-14 h-14 rounded-full flex items-center justify-center mx-auto mb-5"
+            style={{ background: 'var(--surface2)', border: '1.5px solid var(--border)' }}
+          >
+            <svg className="w-6 h-6" style={{ color: 'var(--text-mid)' }} fill="none" stroke="currentColor" viewBox="0 0 24 24">
               <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
             </svg>
           </div>
-          <h2 className="text-white text-2xl font-bold mb-2">Tour beendet</h2>
-          <p className="text-slate-400 mb-6">Alle Teilnehmer wurden benachrichtigt.</p>
-          <button onClick={() => navigate('/')} className="px-6 py-3 bg-slate-700 hover:bg-slate-600 text-white rounded-xl transition-colors">
-            Zurück zur Startseite
+          <h2 className="text-xl font-semibold mb-2" style={{ color: 'var(--text)' }}>Tour ended</h2>
+          <p className="text-sm mb-8" style={{ color: 'var(--text-low)' }}>All listeners have been notified.</p>
+          <button
+            onClick={() => navigate('/')}
+            className="w-full py-4 rounded-2xl font-semibold transition-all duration-150 active:scale-[0.97]"
+            style={{ background: 'var(--btn-bg)', color: 'var(--btn-text)' }}
+            onMouseEnter={e => e.currentTarget.style.background = 'var(--btn-hover)'}
+            onMouseLeave={e => e.currentTarget.style.background = 'var(--btn-bg)'}
+          >
+            Back to home
           </button>
         </div>
       </div>
@@ -159,150 +176,193 @@ export default function GuidePage() {
   }
 
   return (
-    <div className="min-h-screen bg-[#0a0a0f] flex flex-col items-center justify-center px-4 py-8">
+    <div className="min-h-screen flex flex-col items-center justify-center px-6 py-10" style={{ background: 'var(--bg)' }}>
+
       {/* Header */}
-      <div className="w-full max-w-md mb-6">
-        <div className="flex items-center gap-3">
-          <div className="w-9 h-9 rounded-xl bg-gradient-to-br from-violet-500 to-purple-700 flex items-center justify-center">
-            <svg className="w-5 h-5 text-white" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-              <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z" />
-            </svg>
-          </div>
-          <span className="text-white font-bold text-xl">Anasage</span>
-          <span className="ml-auto font-mono text-slate-400 text-sm bg-slate-800 px-3 py-1 rounded-lg">{tourId}</span>
-        </div>
+      <div className="w-full max-w-md mb-6 flex items-center justify-between">
+        <span className="text-xl font-bold" style={{ color: 'var(--text)' }}>Anasage</span>
+        <span
+          className="font-mono text-xs px-3 py-1.5 rounded-lg"
+          style={{ background: 'var(--surface2)', color: 'var(--text-mid)', border: '1px solid var(--border)' }}
+        >
+          {tourId}
+        </span>
       </div>
 
-      {/* Main Card */}
-      <div className="w-full max-w-md bg-[#13131a] border border-slate-800 rounded-2xl p-6 shadow-xl space-y-5">
+      {/* Card */}
+      <div
+        className="w-full max-w-md rounded-3xl p-6 space-y-5 shadow-sm"
+        style={{ background: 'var(--surface)', border: '1.5px solid var(--border)' }}
+      >
 
-        {/* Status + Listener Count */}
+        {/* Status row */}
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            {status === 'live' && (
-              <>
-                <span className="relative flex w-3 h-3">
-                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-75"></span>
-                  <span className="relative inline-flex rounded-full h-3 w-3 bg-red-500"></span>
-                </span>
-                <span className="text-red-400 font-semibold">LIVE</span>
-              </>
-            )}
-            {status === 'ready' && (
-              <>
-                <span className="w-3 h-3 rounded-full bg-slate-500"></span>
-                <span className="text-slate-400">Bereit</span>
-              </>
-            )}
-            {status === 'connecting' && (
-              <>
-                <span className="w-3 h-3 rounded-full bg-yellow-500 animate-pulse"></span>
-                <span className="text-yellow-400">Verbinde...</span>
-              </>
-            )}
-            {status === 'error' && (
-              <>
-                <span className="w-3 h-3 rounded-full bg-red-500"></span>
-                <span className="text-red-400">Fehler – Seite neu laden</span>
-              </>
-            )}
-          </div>
-
-          {/* Listener count — only when live */}
+          <StatusBadge status={status} />
           {status === 'live' && (
-            <div className="flex items-center gap-1.5 text-slate-400 text-sm bg-slate-800/60 px-3 py-1 rounded-full">
+            <div
+              className="flex items-center gap-1.5 text-xs px-3 py-1.5 rounded-full"
+              style={{ background: 'var(--surface2)', color: 'var(--text-mid)', border: '1px solid var(--border)' }}
+            >
               <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                 <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0z" />
               </svg>
-              <span>{listenerCount}</span>
+              <span>{listenerCount} listening</span>
             </div>
           )}
         </div>
 
-        {/* Level Meter */}
+        {/* Mic selector — shown until live */}
+        {status !== 'live' && mics.length > 0 && (
+          <div className="space-y-1.5">
+            <label className="text-xs font-medium" style={{ color: 'var(--text-low)' }}>Microphone</label>
+            <div className="relative">
+              <select
+                value={selectedMic}
+                onChange={e => setSelectedMic(e.target.value)}
+                className="w-full appearance-none px-4 py-3 pr-10 rounded-xl text-sm font-medium outline-none transition-all"
+                style={{
+                  background: 'var(--surface2)',
+                  color: 'var(--text)',
+                  border: '1.5px solid var(--border)',
+                }}
+              >
+                {mics.map(mic => (
+                  <option key={mic.deviceId} value={mic.deviceId}>
+                    {mic.label || `Microphone ${mic.deviceId.slice(0, 6)}`}
+                  </option>
+                ))}
+              </select>
+              <svg
+                className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 pointer-events-none"
+                style={{ color: 'var(--text-low)' }}
+                fill="none" stroke="currentColor" viewBox="0 0 24 24"
+              >
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+              </svg>
+            </div>
+          </div>
+        )}
+
+        {/* Level meter */}
         {status === 'live' && (
           <div className="space-y-2">
-            <div className="flex items-center justify-between text-xs text-slate-500">
-              <span>Mikrofon-Pegel</span>
-              <span className={level > 80 ? 'text-red-400' : level > 50 ? 'text-amber-400' : 'text-emerald-400'}>
-                {Math.round(level)}%
-              </span>
+            <div className="flex justify-between text-xs" style={{ color: 'var(--text-dim)' }}>
+              <span>Mic level</span>
+              <span>{Math.round(level)}%</span>
             </div>
-            <div className="h-2.5 bg-slate-800 rounded-full overflow-hidden">
+            <div
+              className="h-2 rounded-full overflow-hidden"
+              style={{ background: 'var(--surface2)', border: '1px solid var(--border)' }}
+            >
               <div
                 className="h-full rounded-full transition-all duration-75"
                 style={{
                   width: `${level}%`,
                   background: level > 80
-                    ? 'linear-gradient(90deg, #10b981, #f59e0b, #ef4444)'
+                    ? '#c0392b'
                     : level > 50
-                    ? 'linear-gradient(90deg, #10b981, #f59e0b)'
-                    : '#10b981'
+                    ? '#b7791f'
+                    : 'var(--text-mid)'
                 }}
               />
             </div>
           </div>
         )}
 
-        {/* Control Button */}
+        {/* Main button */}
         <button
           onClick={status === 'live' ? stopRecording : startRecording}
           disabled={status === 'connecting' || status === 'error'}
-          className={`w-full py-4 rounded-xl font-bold text-base transition-all duration-200 active:scale-[0.98] shadow-lg
-            ${status === 'live'
-              ? 'bg-red-600 hover:bg-red-500 text-white shadow-red-900/30'
-              : 'bg-gradient-to-r from-violet-600 to-purple-600 hover:from-violet-500 hover:to-purple-500 text-white shadow-purple-900/30 disabled:opacity-40 disabled:cursor-not-allowed'
-            }`}
+          className="w-full py-4 rounded-2xl font-semibold text-base transition-all duration-150 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed"
+          style={status === 'live'
+            ? { background: '#c0392b', color: '#fff' }
+            : { background: 'var(--btn-bg)', color: 'var(--btn-text)' }
+          }
         >
           {status === 'live'
-            ? 'Tour beenden'
+            ? 'End Tour'
             : status === 'connecting'
-            ? 'Verbinde...'
-            : 'Mikrofon starten & senden'}
+            ? 'Connecting…'
+            : 'Start Mic & Stream'}
         </button>
 
-        {/* QR + Share */}
-        <div className="border-t border-slate-800 pt-5">
-          <p className="text-slate-400 text-sm text-center mb-4">Teile diesen Link mit deiner Gruppe:</p>
-          <div className="flex gap-3">
+        {/* QR + share */}
+        <div
+          className="pt-5 space-y-4"
+          style={{ borderTop: '1px solid var(--border)' }}
+        >
+          <p className="text-sm text-center" style={{ color: 'var(--text-low)' }}>
+            Share with your group
+          </p>
+          <div className="flex gap-4 items-start">
             {qrDataUrl && (
-              <img src={qrDataUrl} alt="QR Code" className="w-24 h-24 rounded-xl border border-slate-700 flex-shrink-0" />
+              <img
+                src={qrDataUrl}
+                alt="QR Code"
+                className="w-24 h-24 rounded-xl flex-shrink-0"
+                style={{ border: '1.5px solid var(--border)' }}
+              />
             )}
             <div className="flex-1 space-y-2">
-              <div className="bg-slate-800/60 rounded-xl px-3 py-2 font-mono text-xs text-slate-300 break-all border border-slate-700">
+              <div
+                className="px-3 py-2.5 rounded-xl font-mono text-xs break-all"
+                style={{ background: 'var(--surface2)', color: 'var(--text-mid)', border: '1px solid var(--border)' }}
+              >
                 {listenUrl}
               </div>
               <button
                 onClick={copyLink}
-                className="w-full py-2 bg-slate-700 hover:bg-slate-600 text-white text-sm rounded-lg transition-colors flex items-center justify-center gap-2"
+                className="w-full py-2.5 rounded-xl text-sm font-medium transition-all duration-150 active:scale-[0.97]"
+                style={{ background: 'var(--surface2)', color: 'var(--text)', border: '1px solid var(--border)' }}
+                onMouseEnter={e => e.currentTarget.style.background = 'var(--border)'}
+                onMouseLeave={e => e.currentTarget.style.background = 'var(--surface2)'}
               >
-                {copyMsg ? (
-                  <>
-                    <svg className="w-4 h-4 text-emerald-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" />
-                    </svg>
-                    {copyMsg}
-                  </>
-                ) : (
-                  <>
-                    <svg className="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
-                    </svg>
-                    Link kopieren
-                  </>
-                )}
+                {copyMsg || 'Copy Link'}
               </button>
             </div>
           </div>
         </div>
       </div>
 
-      {/* iOS Hint */}
-      <div className="w-full max-w-md mt-4 bg-amber-950/30 border border-amber-900/40 rounded-xl p-4">
-        <p className="text-amber-300/80 text-xs leading-relaxed">
-          <span className="font-semibold">iPhone-Tipp:</span> Für stabiles Hintergrund-Senden lass Safari offen oder nutze ein externes Ansteckmikrofon.
+      {/* iOS hint */}
+      <div
+        className="w-full max-w-md mt-4 rounded-2xl px-5 py-4"
+        style={{ background: 'var(--surface)', border: '1px solid var(--border)' }}
+      >
+        <p className="text-xs leading-relaxed" style={{ color: 'var(--text-low)' }}>
+          <span className="font-semibold">iPhone tip:</span> Keep Safari open for stable background streaming, or use an external mic.
         </p>
       </div>
+    </div>
+  )
+}
+
+function StatusBadge({ status }) {
+  if (status === 'live') return (
+    <div className="flex items-center gap-2">
+      <span className="relative flex w-2.5 h-2.5">
+        <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-500 opacity-60" />
+        <span className="relative inline-flex rounded-full h-2.5 w-2.5 bg-red-600" />
+      </span>
+      <span className="text-sm font-semibold text-red-700">LIVE</span>
+    </div>
+  )
+  if (status === 'ready') return (
+    <div className="flex items-center gap-2">
+      <span className="w-2.5 h-2.5 rounded-full" style={{ background: 'var(--text-dim)' }} />
+      <span className="text-sm" style={{ color: 'var(--text-low)' }}>Ready</span>
+    </div>
+  )
+  if (status === 'connecting') return (
+    <div className="flex items-center gap-2">
+      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+      <span className="text-sm text-amber-700">Connecting…</span>
+    </div>
+  )
+  return (
+    <div className="flex items-center gap-2">
+      <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
+      <span className="text-sm text-red-700">Error – reload page</span>
     </div>
   )
 }

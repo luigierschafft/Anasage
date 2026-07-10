@@ -1,7 +1,19 @@
 @import "tailwindcss";
 
 :root {
-  color-scheme: dark;
+  color-scheme: light;
+  --bg:       #faf8f3;
+  --surface:  #f2ece0;
+  --surface2: #e8dfd0;
+  --border:   #d8ccb5;
+  --border2:  #c4b49a;
+  --text:     #2a1f0e;
+  --text-mid: #5c4530;
+  --text-low: #8b7050;
+  --text-dim: #a89070;
+  --btn-bg:   #3d2e1a;
+  --btn-hover:#2a1f0e;
+  --btn-text: #faf8f3;
 }
 
 * {
@@ -11,8 +23,8 @@
 }
 
 body {
-  background: #0a0a0f;
-  color: #e2e8f0;
+  background: var(--bg);
+  color: var(--text);
   font-family: system-ui, -apple-system, sans-serif;
   min-height: 100svh;
   -webkit-font-smoothing: antialiased;
@@ -23,6 +35,6 @@ body {
 }
 
 @keyframes waveBar {
-  from { transform: scaleY(0.3); opacity: 0.5; }
+  from { transform: scaleY(0.3); opacity: 0.4; }
   to   { transform: scaleY(1);   opacity: 1; }
 }
