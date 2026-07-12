@@ -117,7 +117,7 @@ export default function GuidePage() {
           wsRef.current.send(e.data)
         }
       }
-      recorder.start(2000)
+      recorder.start(500)
       mediaRecorderRef.current = recorder
       setStatusSafe('live')
 

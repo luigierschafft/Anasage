@@ -30,7 +30,7 @@ export default function ListenerPage() {
 
     if (Hls.isSupported()) {
       if (hlsRef.current) hlsRef.current.destroy()
-      const hls = new Hls({ liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 5, lowLatencyMode: true, enableWorker: true })
+      const hls = new Hls({ liveSyncDurationCount: 2, liveMaxLatencyDurationCount: 4, enableWorker: true })
       hls.loadSource(hlsUrl)
       hls.attachMedia(audio)
       hls.on(Hls.Events.MANIFEST_PARSED, () => {

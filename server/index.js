@@ -75,6 +75,8 @@ const guideConnections = new Map();
 const listenerConnections = new Map();
 // Listeners with no active tour yet (waiting for guide)
 const waitingListeners = new Set();
+// Pending cleanup timers: tourId → timer (10s grace period on guide disconnect)
+const cleanupTimers = new Map();
 // Currently active tour (single-tour model)
 let currentTourId = null;
 
@@ -98,7 +100,14 @@ wss.on('connection', (ws, req) => {
           }
           guideConnections.set(tourId, ws);
           currentTourId = tourId;
-          startHLSPipeline(tourId);
+          // Cancel pending cleanup if guide reconnects within grace period
+          if (cleanupTimers.has(tourId)) {
+            clearTimeout(cleanupTimers.get(tourId));
+            cleanupTimers.delete(tourId);
+            console.log(`[GUIDE] Reconnected within grace period: ${tourId}`);
+          } else {
+            startHLSPipeline(tourId);
+          }
           updateSession(tourId, { active: true });
           ws.send(JSON.stringify({ type: 'guide-ready' }));
           // Notify already-connected listeners and move them to this tour
@@ -164,17 +173,21 @@ wss.on('connection', (ws, req) => {
   ws.on('close', () => {
     if (role === 'guide' && tourId) {
       guideConnections.delete(tourId);
-      if (currentTourId === tourId) currentTourId = null;
-      broadcastToListeners(tourId, JSON.stringify({ type: 'tour-ended' }));
-      // Also notify waiting listeners
-      for (const listenerWs of waitingListeners) {
-        if (listenerWs.readyState === WebSocket.OPEN) {
-          listenerWs.send(JSON.stringify({ type: 'tour-ended' }));
+      console.log(`[GUIDE] Disconnected: ${tourId} — waiting 10s before cleanup`);
+      const timer = setTimeout(() => {
+        cleanupTimers.delete(tourId);
+        if (currentTourId === tourId) currentTourId = null;
+        broadcastToListeners(tourId, JSON.stringify({ type: 'tour-ended' }));
+        for (const listenerWs of waitingListeners) {
+          if (listenerWs.readyState === WebSocket.OPEN) {
+            listenerWs.send(JSON.stringify({ type: 'tour-ended' }));
+          }
         }
-      }
-      waitingListeners.clear();
-      cleanupSession(tourId);
-      console.log(`[GUIDE] Disconnected: ${tourId}`);
+        waitingListeners.clear();
+        cleanupSession(tourId);
+        console.log(`[GUIDE] Cleanup done: ${tourId}`);
+      }, 10000);
+      cleanupTimers.set(tourId, timer);
     } else if (role === 'listener') {
       waitingListeners.delete(ws);
       if (tourId) {
@@ -200,7 +213,7 @@ function startHLSPipeline(tourId) {
   const playlistPath = path.join(outDir, 'stream.m3u8');
 
   // Write empty initial playlist so listeners don't 404
-  fs.writeFileSync(playlistPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:4\n');
+  fs.writeFileSync(playlistPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n');
 
   const ffmpeg = spawn('ffmpeg', [
     '-f', 'webm',           // input format: webm from MediaRecorder
@@ -210,9 +223,9 @@ function startHLSPipeline(tourId) {
     '-ar', '44100',         // sample rate
     '-ac', '1',             // mono (speech)
     '-f', 'hls',
-    '-hls_time', '2',       // 2s segments
-    '-hls_list_size', '10', // keep 10 segments in playlist
-    '-hls_flags', 'delete_segments+append_list',
+    '-hls_time', '1',
+    '-hls_list_size', '10',
+    '-hls_flags', 'delete_segments+append_list+split_by_time',
     '-hls_segment_filename', path.join(outDir, 'seg%03d.ts'),
     playlistPath,
   ], { stdio: ['pipe', 'pipe', 'pipe'] });
