@@ -1,6 +1,6 @@
 # Anasage – TODO
 
-_Letzte Aktualisierung: 2026-07-09_
+_Letzte Aktualisierung: 2026-07-13_
 
 ---
 
@@ -37,9 +37,8 @@ npm run dev
 
 ## 🟡 Priorität 2 – Kleine aber wichtige Verbesserungen
 
-- [ ] **WS-Reconnect Guide-Seite** — falls WS kurz abbricht, neu verbinden ohne Tour zu beenden
-  - Jetzt: WS-Fehler → Status "error" → User muss Seite neu laden
-  - Soll: automatisch alle 3s neu verbinden
+- [x] **WS-Reconnect Guide-Seite** ✅ 2026-07-13 — Auto-Reconnect mit Backoff, Recorder-Restart nach Grace Period
+- [x] **iPhone-Guide-Support** ✅ 2026-07-13 — Safari mp4-Fallback, Wake Lock, AudioContext-Resume, WS-Heartbeat, Stop-Button Listener
 - [ ] **Guide-Seite lädt mit `/guide/:id` direkt** — wenn man die URL direkt aufruft ohne vorher Tour zu erstellen, sollte es sauber zur Startseite routen
 - [ ] **ffmpeg-Fehler anzeigen** — wenn ffmpeg nicht installiert ist, gibt es keinen klaren Fehler im Browser, nur Server-Log
 
