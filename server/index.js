@@ -241,13 +241,18 @@ function startHLSPipeline(tourId, format = 'webm') {
     fs.writeFileSync(playlistPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n');
   }
 
+  // Default analyzeduration buffers up to 5s of input before any output — pure added latency.
+  // probesize 8192 still covers the fMP4 init segment (ftyp+moov ≈ 1-2KB) for format detection.
+  const lowLatencyInput = ['-fflags', 'nobuffer', '-analyzeduration', '0', '-probesize', '8192'];
+
   // mp4 (Safari fMP4): no -f flag, ffmpeg probes the init segment from the pipe
   const inputArgs = format === 'mp4'
-    ? ['-i', 'pipe:0']
-    : ['-f', 'webm', '-i', 'pipe:0'];
+    ? [...lowLatencyInput, '-i', 'pipe:0']
+    : [...lowLatencyInput, '-f', 'webm', '-i', 'pipe:0'];
 
   const ffmpeg = spawn('ffmpeg', [
     ...inputArgs,
+    '-flush_packets', '1',   // write each segment chunk immediately, don't batch
     '-c:a', 'aac',          // encode to AAC for HLS compatibility
     '-b:a', '48k',          // 48kbps — good for speech
     '-ar', '44100',         // sample rate
