@@ -4,6 +4,18 @@ import QRCode from 'qrcode'
 
 const WS_URL = `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`
 
+// iOS Safari can't record webm — falls back to fragmented mp4 (AAC)
+const MIME_CANDIDATES = [
+  'audio/webm;codecs=opus',
+  'audio/webm',
+  'audio/mp4;codecs=mp4a.40.2',
+  'audio/mp4',
+]
+const MIME_TYPE = typeof MediaRecorder !== 'undefined'
+  ? MIME_CANDIDATES.find(t => MediaRecorder.isTypeSupported(t)) || ''
+  : ''
+const STREAM_FORMAT = MIME_TYPE.includes('mp4') ? 'mp4' : 'webm'
+
 export default function GuidePage() {
   const { tourId } = useParams()
   const navigate = useNavigate()
@@ -22,6 +34,9 @@ export default function GuidePage() {
   const streamRef = useRef(null)
   const analyserRef = useRef(null)
   const animFrameRef = useRef(null)
+  const reconnectTimerRef = useRef(null)
+  const audioCtxRef = useRef(null)
+  const wakeLockRef = useRef(null)
 
   const listenUrl = `${location.origin}/tour`
 
@@ -54,26 +69,68 @@ export default function GuidePage() {
     }).then(setQrDataUrl)
   }, [listenUrl])
 
-  // WebSocket
+  // WebSocket with auto-reconnect (iPhone: screen lock / app switch / wifi→lte kills the socket)
   useEffect(() => {
-    const ws = new WebSocket(WS_URL)
-    wsRef.current = ws
-    ws.binaryType = 'arraybuffer'
+    let attempts = 0
+    let disposed = false
 
-    ws.onopen = () => ws.send(JSON.stringify({ type: 'guide-connect', tourId }))
-    ws.onmessage = (e) => {
-      try {
-        const msg = JSON.parse(e.data)
-        if (msg.type === 'guide-ready') setStatusSafe('ready')
-        if (msg.type === 'listener-count') setListenerCount(msg.count)
-        if (msg.type === 'error') setStatusSafe('error')
-      } catch {}
+    function connect() {
+      const ws = new WebSocket(WS_URL)
+      wsRef.current = ws
+      ws.binaryType = 'arraybuffer'
+
+      ws.onopen = () => {
+        attempts = 0
+        ws.send(JSON.stringify({
+          type: 'guide-connect',
+          tourId,
+          format: STREAM_FORMAT,
+          resume: mediaRecorderRef.current?.state === 'recording',
+        }))
+      }
+      ws.onmessage = (e) => {
+        try {
+          const msg = JSON.parse(e.data)
+          if (msg.type === 'guide-ready') {
+            // Server started a fresh ffmpeg — current recorder's stream has no header for it
+            if (msg.restart && streamRef.current && mediaRecorderRef.current?.state === 'recording') {
+              mediaRecorderRef.current.ondataavailable = null
+              try { mediaRecorderRef.current.stop() } catch {}
+              startRecorder(streamRef.current)
+            }
+            setStatusSafe(mediaRecorderRef.current?.state === 'recording' ? 'live' : 'ready')
+          }
+          if (msg.type === 'listener-count') setListenerCount(msg.count)
+          if (msg.type === 'error') setStatusSafe('error')
+        } catch {}
+      }
+      ws.onclose = () => {
+        if (disposed || statusRef.current === 'ended') return
+        setStatusSafe(mediaRecorderRef.current?.state === 'recording' ? 'reconnecting' : 'connecting')
+        const delay = Math.min(500 * 2 ** attempts, 5000)
+        attempts++
+        reconnectTimerRef.current = setTimeout(connect, delay)
+      }
     }
-    ws.onerror = () => setStatusSafe('error')
-    ws.onclose = () => { if (statusRef.current !== 'ended') setStatusSafe('error') }
 
-    return () => ws.close()
+    connect()
+    return () => {
+      disposed = true
+      clearTimeout(reconnectTimerRef.current)
+      wsRef.current?.close()
+    }
   }, [tourId])
+
+  // Wake lock is auto-released when the page is hidden — re-acquire on return
+  useEffect(() => {
+    function onVisible() {
+      if (document.visibilityState === 'visible' && mediaRecorderRef.current?.state === 'recording') {
+        requestWakeLock()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisible)
+    return () => document.removeEventListener('visibilitychange', onVisible)
+  }, [])
 
   const animateMeter = useCallback(() => {
     if (!analyserRef.current) return
@@ -88,13 +145,31 @@ export default function GuidePage() {
     animFrameRef.current = requestAnimationFrame(animateMeter)
   }, [])
 
+  function handleChunk(e) {
+    if (e.data.size > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
+      wsRef.current.send(e.data)
+    }
+  }
+
+  function startRecorder(stream) {
+    const recorder = new MediaRecorder(stream, MIME_TYPE ? { mimeType: MIME_TYPE } : undefined)
+    recorder.ondataavailable = handleChunk
+    recorder.start(500)
+    mediaRecorderRef.current = recorder
+  }
+
+  async function requestWakeLock() {
+    try {
+      wakeLockRef.current = await navigator.wakeLock?.request('screen')
+    } catch {}
+  }
+
   async function startRecording() {
     try {
       const constraints = {
         audio: {
           echoCancellation: true,
           noiseSuppression: true,
-          sampleRate: 44100,
           ...(selectedMic ? { deviceId: { exact: selectedMic } } : {}),
         }
       }
@@ -102,24 +177,18 @@ export default function GuidePage() {
       streamRef.current = stream
 
       const ctx = new AudioContext()
+      audioCtxRef.current = ctx
+      // iOS sometimes creates it suspended even inside a user gesture → meter stuck at 0
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {})
       const analyser = ctx.createAnalyser()
       analyser.fftSize = 256
       ctx.createMediaStreamSource(stream).connect(analyser)
       analyserRef.current = analyser
       animateMeter()
 
-      const recorder = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
-          ? 'audio/webm;codecs=opus' : 'audio/webm',
-      })
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0 && wsRef.current?.readyState === WebSocket.OPEN) {
-          wsRef.current.send(e.data)
-        }
-      }
-      recorder.start(500)
-      mediaRecorderRef.current = recorder
+      startRecorder(stream)
       setStatusSafe('live')
+      requestWakeLock()
 
       if ('mediaSession' in navigator) {
         navigator.mediaSession.metadata = new MediaMetadata({ title: 'Anasage – Live Tour', artist: 'Guide streaming' })
@@ -133,10 +202,17 @@ export default function GuidePage() {
 
   function stopRecording() {
     cancelAnimationFrame(animFrameRef.current)
-    mediaRecorderRef.current?.stop()
+    if (mediaRecorderRef.current) {
+      mediaRecorderRef.current.ondataavailable = null
+      try { mediaRecorderRef.current.stop() } catch {}
+    }
     streamRef.current?.getTracks().forEach(t => t.stop())
-    wsRef.current?.close()
+    audioCtxRef.current?.close().catch(() => {})
+    audioCtxRef.current = null
+    wakeLockRef.current?.release().catch(() => {})
+    wakeLockRef.current = null
     setStatusSafe('ended')
+    wsRef.current?.close()
     fetch(`/api/tours/${tourId}`, { method: 'DELETE' }).catch(() => {})
   }
 
@@ -244,7 +320,7 @@ export default function GuidePage() {
         )}
 
         {/* Level meter */}
-        {status === 'live' && (
+        {(status === 'live' || status === 'reconnecting') && (
           <div className="space-y-2">
             <div className="flex justify-between text-xs" style={{ color: 'var(--text-dim)' }}>
               <span>Mic level</span>
@@ -271,15 +347,15 @@ export default function GuidePage() {
 
         {/* Main button */}
         <button
-          onClick={status === 'live' ? stopRecording : startRecording}
+          onClick={(status === 'live' || status === 'reconnecting') ? stopRecording : startRecording}
           disabled={status === 'connecting' || status === 'error'}
           className="w-full py-4 rounded-2xl font-semibold text-base transition-all duration-150 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed"
-          style={status === 'live'
+          style={(status === 'live' || status === 'reconnecting')
             ? { background: '#c0392b', color: '#fff' }
             : { background: 'var(--btn-bg)', color: 'var(--btn-text)' }
           }
         >
-          {status === 'live'
+          {(status === 'live' || status === 'reconnecting')
             ? 'End Tour'
             : status === 'connecting'
             ? 'Connecting…'
@@ -357,6 +433,12 @@ function StatusBadge({ status }) {
     <div className="flex items-center gap-2">
       <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
       <span className="text-sm text-amber-700">Connecting…</span>
+    </div>
+  )
+  if (status === 'reconnecting') return (
+    <div className="flex items-center gap-2">
+      <span className="w-2.5 h-2.5 rounded-full bg-amber-500 animate-pulse" />
+      <span className="text-sm text-amber-700">Reconnecting…</span>
     </div>
   )
   return (

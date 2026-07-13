@@ -84,6 +84,9 @@ wss.on('connection', (ws, req) => {
   let role = null;
   let tourId = null;
 
+  ws.isAlive = true;
+  ws.on('pong', () => { ws.isAlive = true; });
+
   ws.on('message', (data, isBinary) => {
     if (!isBinary) {
       // JSON control message
@@ -92,6 +95,7 @@ wss.on('connection', (ws, req) => {
         if (msg.type === 'guide-connect') {
           role = 'guide';
           tourId = msg.tourId;
+          const format = msg.format === 'mp4' ? 'mp4' : 'webm';
           const session = getSession(tourId);
           if (!session) {
             ws.send(JSON.stringify({ type: 'error', message: 'Tour not found' }));
@@ -100,16 +104,26 @@ wss.on('connection', (ws, req) => {
           }
           guideConnections.set(tourId, ws);
           currentTourId = tourId;
-          // Cancel pending cleanup if guide reconnects within grace period
+          // resume=true → same MediaRecorder keeps sending (no new container header)
+          let needsRecorderRestart = false;
           if (cleanupTimers.has(tourId)) {
             clearTimeout(cleanupTimers.get(tourId));
             cleanupTimers.delete(tourId);
-            console.log(`[GUIDE] Reconnected within grace period: ${tourId}`);
+            if (msg.resume) {
+              console.log(`[GUIDE] Reconnected within grace period: ${tourId}`);
+            } else {
+              // Fresh recorder → new container header → old ffmpeg can't parse it
+              stopFfmpeg(tourId);
+              startHLSPipeline(tourId, format);
+              console.log(`[GUIDE] Reconnected with fresh recorder: ${tourId} — ffmpeg restarted`);
+            }
           } else {
-            startHLSPipeline(tourId);
+            startHLSPipeline(tourId, format);
+            // Recorder is mid-stream but ffmpeg is fresh → client must restart recorder
+            needsRecorderRestart = !!msg.resume;
           }
           updateSession(tourId, { active: true });
-          ws.send(JSON.stringify({ type: 'guide-ready' }));
+          ws.send(JSON.stringify({ type: 'guide-ready', restart: needsRecorderRestart }));
           // Notify already-connected listeners and move them to this tour
           for (const listenerWs of waitingListeners) {
             if (listenerWs.readyState === WebSocket.OPEN) {
@@ -206,18 +220,34 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-function startHLSPipeline(tourId) {
+// Keep idle listener sockets alive through proxies + detect dead connections
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (ws.isAlive === false) { ws.terminate(); continue; }
+    ws.isAlive = false;
+    ws.ping();
+  }
+}, 30000);
+
+function startHLSPipeline(tourId, format = 'webm') {
   const outDir = path.join(HLS_DIR, tourId);
   fs.mkdirSync(outDir, { recursive: true });
 
   const playlistPath = path.join(outDir, 'stream.m3u8');
 
-  // Write empty initial playlist so listeners don't 404
-  fs.writeFileSync(playlistPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n');
+  // Write empty initial playlist so listeners don't 404.
+  // Skip if it exists — append_list continues an existing playlist on ffmpeg restart.
+  if (!fs.existsSync(playlistPath)) {
+    fs.writeFileSync(playlistPath, '#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:1\n');
+  }
+
+  // mp4 (Safari fMP4): no -f flag, ffmpeg probes the init segment from the pipe
+  const inputArgs = format === 'mp4'
+    ? ['-i', 'pipe:0']
+    : ['-f', 'webm', '-i', 'pipe:0'];
 
   const ffmpeg = spawn('ffmpeg', [
-    '-f', 'webm',           // input format: webm from MediaRecorder
-    '-i', 'pipe:0',         // stdin
+    ...inputArgs,
     '-c:a', 'aac',          // encode to AAC for HLS compatibility
     '-b:a', '48k',          // 48kbps — good for speech
     '-ar', '44100',         // sample rate
@@ -233,7 +263,7 @@ function startHLSPipeline(tourId) {
   ffmpeg.stderr.on('data', (d) => {
     // suppress verbose ffmpeg output unless error
     const line = d.toString();
-    if (line.includes('Error') || line.includes('error')) {
+    if (/error|invalid|fail/i.test(line)) {
       console.error(`[FFMPEG ${tourId}]`, line.trim());
     }
   });
@@ -250,13 +280,18 @@ function startHLSPipeline(tourId) {
   }
 }
 
-function cleanupSession(tourId) {
+function stopFfmpeg(tourId) {
   const session = getSession(tourId);
   if (session?.ffmpegProcess) {
     try { session.ffmpegProcess.stdin.end(); } catch {}
     try { session.ffmpegProcess.kill('SIGTERM'); } catch {}
+    updateSession(tourId, { ffmpegProcess: null });
   }
-  updateSession(tourId, { active: false, ffmpegProcess: null });
+}
+
+function cleanupSession(tourId) {
+  stopFfmpeg(tourId);
+  updateSession(tourId, { active: false });
 
   // Clean up HLS files after short delay
   setTimeout(() => {

@@ -146,26 +146,35 @@ export default function ListenerPage() {
           )}
         </div>
 
-        {/* Waveform */}
+        {/* Waveform + Stop */}
         {status === 'live' && audioState === 'playing' && (
-          <div className="flex items-center justify-center gap-[3px] h-14">
-            {BAR_HEIGHTS.map((h, i) => (
-              <div
-                key={i}
-                className="w-[4px] rounded-full"
-                style={{
-                  height: `${h}%`,
-                  background: 'var(--text-mid)',
-                  opacity: 0.35 + (h / 100) * 0.65,
-                  animationName: 'waveBar',
-                  animationDuration: `${0.6 + BAR_DELAYS[i] * 0.8}s`,
-                  animationDelay: `${BAR_DELAYS[i]}s`,
-                  animationTimingFunction: 'ease-in-out',
-                  animationIterationCount: 'infinite',
-                  animationDirection: 'alternate',
-                }}
-              />
-            ))}
+          <div className="space-y-4">
+            <div className="flex items-center justify-center gap-[3px] h-14">
+              {BAR_HEIGHTS.map((h, i) => (
+                <div
+                  key={i}
+                  className="w-[4px] rounded-full"
+                  style={{
+                    height: `${h}%`,
+                    background: 'var(--text-mid)',
+                    opacity: 0.35 + (h / 100) * 0.65,
+                    animationName: 'waveBar',
+                    animationDuration: `${0.6 + BAR_DELAYS[i] * 0.8}s`,
+                    animationDelay: `${BAR_DELAYS[i]}s`,
+                    animationTimingFunction: 'ease-in-out',
+                    animationIterationCount: 'infinite',
+                    animationDirection: 'alternate',
+                  }}
+                />
+              ))}
+            </div>
+            <button
+              onClick={() => { audioRef.current?.pause(); setAudioState('idle') }}
+              className="w-full py-3 rounded-2xl font-semibold text-sm transition-all duration-150 active:scale-[0.97]"
+              style={{ background: 'var(--surface)', border: '1.5px solid var(--border)', color: 'var(--text-low)' }}
+            >
+              Stop listening
+            </button>
           </div>
         )}
 
