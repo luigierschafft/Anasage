@@ -213,15 +213,6 @@ export default function ListenerPage() {
         {status === 'ended' && (
           <div className="text-center space-y-4">
             <p className="text-sm" style={{ color: 'var(--text-low)' }}>The tour has ended.</p>
-            <button
-              onClick={() => navigate('/')}
-              className="w-full py-4 rounded-2xl font-semibold transition-all duration-150 active:scale-[0.97]"
-              style={{ background: 'var(--btn-bg)', color: 'var(--btn-text)' }}
-              onMouseEnter={e => e.currentTarget.style.background = 'var(--btn-hover)'}
-              onMouseLeave={e => e.currentTarget.style.background = 'var(--btn-bg)'}
-            >
-              Back to home
-            </button>
           </div>
         )}
 

@@ -27,6 +27,7 @@ export default function GuidePage() {
   const [copyMsg, setCopyMsg] = useState('')
   const [mics, setMics] = useState([])
   const [selectedMic, setSelectedMic] = useState('')
+  const [errorMsg, setErrorMsg] = useState('')
 
   const wsRef = useRef(null)
   const statusRef = useRef('connecting')
@@ -165,15 +166,23 @@ export default function GuidePage() {
   }
 
   async function startRecording() {
+    setErrorMsg('')
     try {
-      const constraints = {
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          ...(selectedMic ? { deviceId: { exact: selectedMic } } : {}),
-        }
+      if (!navigator.mediaDevices?.getUserMedia) {
+        throw new Error('Mikrofon-Zugriff nicht verfügbar. Bitte HTTPS verwenden.')
       }
-      const stream = await navigator.mediaDevices.getUserMedia(constraints)
+
+      // iOS Safari ignores or rejects deviceId={exact:...} — try without if needed
+      let stream
+      const audioConstraints = { echoCancellation: true, noiseSuppression: true }
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: selectedMic ? { ...audioConstraints, deviceId: { exact: selectedMic } } : audioConstraints
+        })
+      } catch {
+        // Retry without deviceId (common iOS failure)
+        stream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints })
+      }
       streamRef.current = stream
 
       const ctx = new AudioContext()
@@ -196,6 +205,12 @@ export default function GuidePage() {
       }
     } catch (err) {
       console.error('Mic error:', err)
+      const msg = err?.name === 'NotAllowedError'
+        ? 'Mikrofon-Zugriff verweigert. Bitte in Safari-Einstellungen erlauben.'
+        : err?.name === 'NotFoundError'
+        ? 'Kein Mikrofon gefunden.'
+        : err?.message || `${err?.name || 'Fehler'}: Mikrofon konnte nicht gestartet werden.`
+      setErrorMsg(msg)
       setStatusSafe('error')
     }
   }
@@ -345,10 +360,17 @@ export default function GuidePage() {
           </div>
         )}
 
+        {/* Error message */}
+        {status === 'error' && errorMsg && (
+          <div className="rounded-xl px-4 py-3 text-sm" style={{ background: '#fef2f2', color: '#b91c1c', border: '1px solid #fecaca' }}>
+            {errorMsg}
+          </div>
+        )}
+
         {/* Main button */}
         <button
           onClick={(status === 'live' || status === 'reconnecting') ? stopRecording : startRecording}
-          disabled={status === 'connecting' || status === 'error'}
+          disabled={status === 'connecting'}
           className="w-full py-4 rounded-2xl font-semibold text-base transition-all duration-150 active:scale-[0.97] disabled:opacity-40 disabled:cursor-not-allowed"
           style={(status === 'live' || status === 'reconnecting')
             ? { background: '#c0392b', color: '#fff' }
